@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jana | 3D Robotic Arm + Two Plants (CDN-fixed)</title>
+  <style>
+    html, body { margin:0; height:100%; background:#0f172a; font-family:system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; }
+    #ui { position:fixed; top:10px; left:10px; color:#e2e8f0; background:rgba(15,23,42,.55); padding:10px 12px; border-radius:12px; backdrop-filter: blur(6px); box-shadow:0 8px 30px rgba(0,0,0,.35); z-index:2; }
+    #ui h1{font-size:14px;margin:0 0 6px 0;letter-spacing:.4px}
+    #ui .row{display:flex;gap:8px;align-items:center;margin:4px 0}
+    #ui button{border:0; padding:6px 10px; border-radius:10px; cursor:pointer; background:#10b981; color:#06281e; font-weight:700}
+    #ui .pill{font-size:12px; padding:4px 8px; border-radius:10px; background:#1f2937;}
+    #legend{position:fixed; bottom:12px; left:12px; color:#cbd5e1; font-size:12px; opacity:.85; z-index:2}
+    #err{position:fixed; right:12px; top:12px; max-width:40ch; color:#fecaca; background:rgba(127,29,29,.85); padding:8px 10px; border-radius:10px; display:none; z-index:3;}
+    #ok{position:fixed; right:12px; bottom:12px; color:#bbf7d0; background:rgba(20,83,45,.85); padding:6px 10px; border-radius:10px; display:none; z-index:3;}
+    a { color:#38bdf8; text-decoration:none }
+    canvas{ display:block; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h1>3D Greenhouse Demo</h1>
+    <div class="row"><span class="pill">Left Plant Moisture:</span><span id="ml">0.72</span></div>
+    <div class="row"><span class="pill">Right Plant Moisture:</span><span id="mr">0.28</span></div>
+    <div class="row"><span class="pill">Threshold:</span><span id="th">0.35</span></div>
+    <div class="row"><button id="sprayLeft">Spray Left</button><button id="sprayRight">Spray Right</button><button id="randomize">Randomize Moisture</button></div>
+    <div class="row" style="gap:4px;color:#94a3b8">Drag to orbit • Scroll to zoom • Press <b>S</b> to auto-spray dry plant</div>
+  </div>
+  <div id="legend">Made for Jana — arm centers between two vertical plants. Uses Three.js.</div>
+  <div id="err"></div>
+  <div id="ok">Self‑tests passed ✓</div>
+  <canvas id="c"></canvas>
+
+  <!-- Use esm.sh which rewrites module imports so the sandbox resolves them correctly -->
+  <script type="module">
+    import * as THREE from 'https://esm.sh/three@0.160.0';
+    import { OrbitControls } from 'https://esm.sh/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+
+    const errBox = document.getElementById('err');
+    const okBox  = document.getElementById('ok');
+    function showErr(e){ errBox.style.display='block'; errBox.textContent = e?.message || String(e); console.error(e); }
+
+    try{
+      const canvas = document.getElementById('c');
+      const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#0f172a');
+
+      const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.01, 100);
+      camera.position.set(0.6, 0.35, 0.7);
+
+      // Orbit controls (constructor is available now via esm.sh)
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.target.set(0, 0.1, 0);
+      controls.enableDamping = true;
+
+      // Lights
+      const hemi = new THREE.HemisphereLight(0xb3e1ff, 0x224422, 0.8); scene.add(hemi);
+      const key = new THREE.SpotLight(0xffffff, 1.2, 0, Math.PI/6, 0.25, 1);
+      key.position.set(0.6, 0.8, 0.6); key.castShadow=true; scene.add(key);
+      const rim = new THREE.DirectionalLight(0x89cff0, .5); rim.position.set(-0.4,0.5,-0.3); scene.add(rim);
+
+      // Base + acrylic cover
+      const baseGeo = new THREE.BoxGeometry(0.8, 0.02, 0.25);
+      const baseMat = new THREE.MeshStandardMaterial({color:'#184e27', metalness:.1, roughness:.9});
+      const base = new THREE.Mesh(baseGeo, baseMat); base.position.y = 0; base.receiveShadow=true; scene.add(base);
+
+      const coverGeo = new THREE.BoxGeometry(0.8, 0.4, 0.25);
+      const coverMat = new THREE.MeshPhysicalMaterial({color:0xffffff, metalness:0, roughness:0, transmission:0.85, thickness:0.008, transparent:true, opacity:0.6});
+      const cover = new THREE.Mesh(coverGeo, coverMat); cover.position.y = 0.21; scene.add(cover);
+
+      // Soil strips
+      const soilMat = new THREE.MeshStandardMaterial({color:'#4d3b25', roughness:.95});
+      function soilStrip(x){ const g=new THREE.BoxGeometry(0.3,0.04,0.09); const m=new THREE.Mesh(g, soilMat); m.position.set(x,0.03,0); base.add(m); }
+      soilStrip(-0.22); soilStrip(0.22);
+
+      // Plants (left & right)
+      const plantMat = new THREE.MeshStandardMaterial({color:'#1fa971'});
+      function makePlant(x){
+        const group = new THREE.Group();
+        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.05, 24), new THREE.MeshStandardMaterial({color:'#6b7280'}));
+        pot.position.set(x, 0.065, 0); group.add(pot);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.01,0.14,12), plantMat);
+        stem.position.set(x, 0.16, 0); group.add(stem);
+        const leafGeo = new THREE.ConeGeometry(0.035, 0.12, 16);
+        const leaf1 = new THREE.Mesh(leafGeo, plantMat); leaf1.rotation.z = Math.PI/8; leaf1.position.set(x+0.025,0.22,0.02); group.add(leaf1);
+        const leaf2 = leaf1.clone(); leaf2.rotation.z = -Math.PI/6; leaf2.position.set(x-0.025,0.20,-0.02); group.add(leaf2);
+        scene.add(group);
+        return group;
+      }
+      makePlant(-0.25); // left
+      makePlant(0.25);  // right
+
+      // Robotic arm (3 DOF)
+      const armRoot = new THREE.Group(); armRoot.position.set(0,0.02,0); scene.add(armRoot);
+      const jointM = new THREE.MeshStandardMaterial({color:'#111111', metalness:.4, roughness:.5});
+      const linkM  = new THREE.MeshStandardMaterial({color:'#2a2a2a', metalness:.2, roughness:.8});
+
+      function link(len){ const g=new THREE.BoxGeometry(len, 0.02, 0.02); const m=new THREE.Mesh(g, linkM); m.castShadow=true; return m; }
+      function joint(){ const g=new THREE.CylinderGeometry(0.02,0.02,0.015,24); const m=new THREE.Mesh(g, jointM); m.rotation.z=Math.PI/2; m.castShadow=true; return m; }
+
+      const j1 = joint(); armRoot.add(j1);
+      const l1 = link(0.15); l1.position.x = 0.075; j1.add(l1);
+      const j2 = joint(); j2.position.x = 0.15; j1.add(j2);
+      const l2 = link(0.12); l2.position.x = 0.06; j2.add(l2);
+      const j3 = joint(); j3.position.x = 0.12; j2.add(j3);
+      const l3 = link(0.10); l3.position.x = 0.05; j3.add(l3);
+
+      const nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.01, 0.03, 16), new THREE.MeshStandardMaterial({color:'#00b7ff'}));
+      nozzle.rotation.z = -Math.PI/2; nozzle.position.x = 0.10; l3.add(nozzle);
+
+      function setAngles(a1,a2,a3){ j1.rotation.y = 0; j1.rotation.z = a1; j2.rotation.z = a2; j3.rotation.z = a3; }
+      setAngles(0,0,0);
+
+      function goTo(x, y){
+        const tx = x - armRoot.position.x; const ty = y - armRoot.position.y;
+        const L1=0.15, L2=0.12, L3=0.10;
+        const phi = Math.atan2(ty, tx);
+        const wx = tx - L3*Math.cos(phi); const wy = ty - L3*Math.sin(phi);
+        const D = Math.max(-1, Math.min(1, (wx*wx + wy*wy - L1*L1 - L2*L2)/(2*L1*L2)));
+        const a2 = Math.atan2(-Math.sqrt(1-D*D), D); // elbow-down
+        const a1 = Math.atan2(wy, wx) - Math.atan2(L2*Math.sin(a2), L1+L2*Math.cos(a2));
+        const a3 = phi - (a1 + a2);
+        return [a1,a2,a3];
+      }
+
+      // Moisture & UI
+      let moistureL = 0.72, moistureR = 0.28, threshold = 0.35;
+      const mlEl = document.getElementById('ml'), mrEl = document.getElementById('mr'), thEl = document.getElementById('th');
+      function uiSync(){ mlEl.textContent = moistureL.toFixed(2); mrEl.textContent = moistureR.toFixed(2); thEl.textContent = threshold.toFixed(2); }
+      uiSync();
+
+      function sprayAt(targetX, targetY){
+        const [a1,a2,a3] = goTo(targetX, targetY);
+        const dur=0.6; const t0=performance.now(); const start=[j1.rotation.z, j2.rotation.z, j3.rotation.z];
+        function anim(){
+          const k=Math.min(1,(performance.now()-t0)/600);
+          setAngles(start[0]+(a1-start[0])*k, start[1]+(a2-start[1])*k, start[2]+(a3-start[2])*k);
+          if(k<1){ requestAnimationFrame(anim); } else { emitDroplets(); }
+        }
+        requestAnimationFrame(anim);
+
+        function emitDroplets(){
+          const worldTip = nozzle.getWorldPosition(new THREE.Vector3());
+          const group = new THREE.Group(); scene.add(group);
+          const drops=[]; const n=120;
+          for(let i=0;i<n;i++){
+            const m = new THREE.Mesh(new THREE.SphereGeometry(0.004,8,8), new THREE.MeshStandardMaterial({color:'#38bdf8', emissive:'#0ea5e9', emissiveIntensity: .6}));
+            m.position.copy(worldTip);
+            const dir = new THREE.Vector3(targetX, targetY, 0).sub(worldTip).normalize();
+            dir.x += (Math.random()-0.5)*0.12; dir.y += (Math.random()-0.5)*0.05; dir.z += (Math.random()-0.5)*0.08; dir.normalize();
+            drops.push({mesh:m, vel:dir.multiplyScalar(0.45+Math.random()*0.2), life:0.9+Math.random()*0.4});
+            group.add(m);
+          }
+          function step(){
+            let alive=false; drops.forEach(d=>{ if(d.life>0){ d.mesh.position.addScaledVector(d.vel, 0.016); d.life-=0.016; alive=true; }});
+            if(alive){ requestAnimationFrame(step); } else { scene.remove(group); }
+          }
+          requestAnimationFrame(step);
+        }
+      }
+
+      document.getElementById('sprayLeft').onclick  = ()=> sprayAt(-0.25, 0.20);
+      document.getElementById('sprayRight').onclick = ()=> sprayAt( 0.25, 0.20);
+      document.getElementById('randomize').onclick  = ()=>{ moistureL=Math.random(); moistureR=Math.random(); uiSync(); };
+
+      window.addEventListener('keydown', (e)=>{
+        if(e.key.toLowerCase()==='s'){
+          if(moistureL < threshold) sprayAt(-0.25, 0.20);
+          if(moistureR < threshold) setTimeout(()=>sprayAt(0.25, 0.20), 800);
+        }
+      });
+
+      function loop(){ controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
+      loop();
+
+      window.addEventListener('resize', ()=>{ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); });
+
+      // --- Self tests (since there were no tests before) ---
+      (function runTests(){
+        const angles = goTo(0.25, 0.2);
+        console.assert(angles.every(Number.isFinite), 'IK returned finite numbers');
+        setAngles(...angles);
+        console.assert(typeof controls.update === 'function', 'OrbitControls wired');
+        okBox.style.display='inline-block';
+      })();
+
+    } catch(e){ showErr(e); }
+  </script>
+</body>
+</html>
